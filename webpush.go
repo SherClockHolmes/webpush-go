@@ -44,7 +44,7 @@ type HTTPClient interface {
 type Options struct {
 	AuthScheme      AuthScheme // VAPID authentication scheme, defaults to "vapid"
 	HTTPClient      HTTPClient // Will replace with *http.Client by default if not included
-	RecordSize      uint32     // Limit the record size
+	RecordSize      uint32     // Pad the request body to this size, which also limits it (Optional, no padding by default)
 	Subscriber      string     // Sub in VAPID JWT token
 	Topic           string     // Set the Topic header to collapse a pending messages (Optional)
 	TTL             int        // Set the TTL on the endpoint POST request
@@ -182,10 +182,18 @@ func SendNotificationWithContext(ctx context.Context, message []byte, s *Subscri
 	copy(messageCopy, message)
 	dataBuf := bytes.NewBuffer(messageCopy)
 	
-	// Pad content to max record size - 16 - header
 	// Padding ending delimeter
 	dataBuf.Write([]byte("\x02"))
-	if err := pad(dataBuf, recordLength-recordBuf.Len()); err != nil {
+
+	maxDataLen := recordLength - recordBuf.Len()
+	if options.RecordSize == 0 {
+		// Not padded by default: 4096 byte messages are refused (Firefox)
+		// or silently dropped (Chrome) on Android
+		if dataBuf.Len() > maxDataLen {
+			return nil, ErrMaxPadExceeded
+		}
+	} else if err := pad(dataBuf, maxDataLen); err != nil {
+		// Pad content to max record size - 16 - header
 		return nil, err
 	}
 
