@@ -1,6 +1,8 @@
 package webpush
 
 import (
+	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -121,5 +123,53 @@ func TestSendTooLargeNotification(t *testing.T) {
 		if err == nil {
 			t.Fatalf("Error is nil, expected=%s", ErrMaxPadExceeded)
 		}
+	}
+}
+
+type bodySizeHTTPClient struct{ size int }
+
+func (c *bodySizeHTTPClient) Do(req *http.Request) (*http.Response, error) {
+	body, err := io.ReadAll(req.Body)
+	c.size = len(body)
+	return &http.Response{StatusCode: 201}, err
+}
+
+func TestPaddingOnlyWithRecordSize(t *testing.T) {
+	// 86 bytes of header, 1 of padding delimiter, 16 of authentication tag
+	const overhead = 103
+	maxMessage := int(MaxRecordSize) - overhead
+
+	tests := []struct {
+		name       string
+		message    int
+		recordSize uint32
+		size       int
+		err        error
+	}{
+		{"not padded by default", 4, 0, 4 + overhead, nil},
+		{"empty message", 0, 0, overhead, nil},
+		{"largest message", maxMessage, 0, int(MaxRecordSize), nil},
+		{"message too large", maxMessage + 1, 0, 0, ErrMaxPadExceeded},
+		{"padded to RecordSize", 4, 2048, 2048, nil},
+		{"message larger than RecordSize", 2048, 2048, 0, ErrMaxPadExceeded},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			client := &bodySizeHTTPClient{}
+			_, err := SendNotification([]byte(strings.Repeat("x", test.message)), getStandardEncodedTestSubscription(), &Options{
+				HTTPClient:      client,
+				RecordSize:      test.recordSize,
+				Subscriber:      "<EMAIL@EXAMPLE.COM>",
+				VAPIDPublicKey:  "test-public",
+				VAPIDPrivateKey: "testKey",
+			})
+			if !errors.Is(err, test.err) {
+				t.Fatalf("Incorrect error, expected=%v, got=%v", test.err, err)
+			}
+			if client.size != test.size {
+				t.Fatalf("Incorrect body size, expected=%d, got=%d", test.size, client.size)
+			}
+		})
 	}
 }
